@@ -2,7 +2,7 @@ name: Deploy (validation only)
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'AIFSD-*']
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -43,7 +43,7 @@ jobs:
         if: env.SONAR_HOST_URL != '' && env.SONAR_TOKEN != ''
         run: |
           ./mvnw -q clean verify org.sonarsource.scanner.maven:sonar-maven-plugin:sonar \
-            -Dsonar.organization=DivyanshaJ \
+            -Dsonar.organization=divyanshaj \
             -Dsonar.projectKey=petclinic \
             -Dsonar.projectName="PetClinic API" \
             -Dsonar.host.url=${{ env.SONAR_HOST_URL }} \
