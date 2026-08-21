@@ -42,7 +42,8 @@ jobs:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         if: env.SONAR_HOST_URL != '' && env.SONAR_TOKEN != ''
         run: |
-          ./mvnw -q verify org.sonarsource.scanner.maven:sonar-maven-plugin:sonar \
+          ./mvnw -q clean verify org.sonarsource.scanner.maven:sonar-maven-plugin:sonar \
+            -Dsonar.organization=DivyanshaJ \
             -Dsonar.projectKey=petclinic \
             -Dsonar.projectName="PetClinic API" \
             -Dsonar.host.url=${{ env.SONAR_HOST_URL }} \
@@ -65,12 +66,12 @@ jobs:
           cache: maven
 
       - name: Snyk Security Scan
-        uses: snyk/actions/maven@master
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
         if: env.SNYK_TOKEN != ''
-        with:
-          args: --severity-threshold=high --all-projects
+        run: |
+          npm install -g snyk
+          snyk test --severity-threshold=high --all-projects
 
       - name: Snyk Status
         if: env.SNYK_TOKEN != ''
