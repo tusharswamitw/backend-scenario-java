@@ -1,0 +1,128 @@
+name: Deploy (validation only)
+
+on:
+  push:
+    branches: [main, 'AIFSD-*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: Build with Maven
+        run: ./mvnw -q clean verify
+
+  sonarqube-scan:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # Full history for SonarQube analysis
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: SonarQube Scan
+        env:
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        if: env.SONAR_HOST_URL != '' && env.SONAR_TOKEN != ''
+        run: |
+          ./mvnw -q clean verify org.sonarsource.scanner.maven:sonar-maven-plugin:sonar \
+            -Dsonar.organization=divyanshaj \
+            -Dsonar.projectKey=DivyanshaJ_backend-scenario-java \
+            -Dsonar.projectName="PetClinic API" \
+            -Dsonar.host.url=${{ env.SONAR_HOST_URL }} \
+            -Dsonar.token=${{ env.SONAR_TOKEN }}
+
+      - name: SonarQube Status
+        if: env.SONAR_HOST_URL != '' && env.SONAR_TOKEN != ''
+        run: echo "✅ SonarQube scan completed"
+
+  snyk-scan:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: Snyk Security Scan
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        if: env.SNYK_TOKEN != ''
+        run: |
+          npm install -g snyk
+          snyk test --severity-threshold=high --all-projects
+
+      - name: Snyk Status
+        if: env.SNYK_TOKEN != ''
+        run: echo "✅ Snyk scan completed"
+
+  deploy:
+    needs: [build, sonarqube-scan, snyk-scan]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: Build container image (Cloud Native Buildpacks, no Dockerfile)
+        run: ./mvnw -q spring-boot:build-image -DskipTests -Dspring-boot.build-image.imageName=petclinic:ci
+
+      - name: Create kind cluster
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: petclinic
+
+      - name: Load image into kind
+        run: kind load docker-image petclinic:ci --name petclinic
+
+      - name: Apply manifests and wait for rollout
+        run: |
+          kubectl apply -f k8s/
+          kubectl rollout status deployment/petclinic --timeout=90s
+
+      - name: Smoke test
+        run: |
+          kubectl port-forward svc/petclinic 9966:9966 &
+          sleep 5
+          curl -sf http://localhost:9966/petclinic/actuator/health
+          echo ""
+          curl -sf http://localhost:9966/petclinic/api/owners | head -c 300
+
+      - name: Write GitHub Step Summary
+        if: always()
+        run: |
+          echo "## Deploy summary — \`${GITHUB_SHA}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Pods" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          kubectl get pods -o wide >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "### Health check" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          curl -s http://localhost:9966/petclinic/actuator/health >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"

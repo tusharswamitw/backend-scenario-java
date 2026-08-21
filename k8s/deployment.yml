@@ -1,0 +1,32 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: petclinic
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: petclinic
+  template:
+    metadata:
+      labels:
+        app: petclinic
+    spec:
+      containers:
+        - name: petclinic
+          image: petclinic:ci
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 9966
+          readinessProbe:
+            httpGet:
+              path: /petclinic/actuator/health
+              port: 9966
+            initialDelaySeconds: 5
+            periodSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /petclinic/actuator/health
+              port: 9966
+            initialDelaySeconds: 10
+            periodSeconds: 10
