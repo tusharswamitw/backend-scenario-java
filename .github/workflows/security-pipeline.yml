@@ -2,7 +2,7 @@ name: Security Pipeline — SonarQube + Snyk
 
 on:
   push:
-    branches: [ "main", "master" ]
+    branches: [ "main", "master", "feature/sonar-snyk-pipeline" ]
   pull_request:
     branches: [ "main", "master" ]
 
