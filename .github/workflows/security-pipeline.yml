@@ -106,11 +106,7 @@ jobs:
       - name: Run Snyk test (fail on Critical/High)
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
-        run: |
-          snyk test 
-            --severity-threshold=high 
-            --json-file-output=snyk-report.json 
-            --all-projects
+        run: snyk test --severity-threshold=high --json-file-output=snyk-report.json --all-projects
         # Non-zero exit = Critical/High found → pipeline fails here, not at deploy.
 
       - name: Upload Snyk report
