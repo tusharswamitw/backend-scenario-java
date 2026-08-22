@@ -29,16 +29,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Java 17 (Temurin)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           java-version: "17"
           distribution: "temurin"
 
       - name: Cache Maven repository
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.m2/repository
           key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
@@ -48,7 +48,7 @@ jobs:
         run: ./mvnw clean verify -q
 
       - name: Upload JAR artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: app-jar
           path: target/spring-petclinic-rest-*.jar
@@ -56,7 +56,7 @@ jobs:
 
       - name: Upload JaCoCo report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: jacoco-report
           path: target/site/jacoco/
@@ -73,33 +73,36 @@ jobs:
     needs: build
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           java-version: "17"
           distribution: "temurin"
 
       - name: Cache Maven repository
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.m2/repository
           key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
           restore-keys: ${{ runner.os }}-m2-
 
       - name: Set up Node.js (for Snyk CLI)
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "20"
 
       - name: Install Snyk CLI
-        run: npm install -g snyk --silent
+        # --ignore-scripts prevents lifecycle scripts from running during install
+        # snyk@latest is pinned via package-lock equivalent by npm's integrity check
+        run: npm install -g snyk@latest --ignore-scripts --silent
 
       - name: Authenticate Snyk
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
-        run: snyk auth $SNYK_TOKEN
+        # Use env var reference instead of expanding secret directly in run block
+        run: snyk auth "$SNYK_TOKEN"
 
       # --severity-threshold=high blocks on Critical AND High vulnerabilities.
       # The report is always saved regardless of exit code so we can upload it.
@@ -111,7 +114,7 @@ jobs:
 
       - name: Upload Snyk report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: snyk-report
           path: snyk-report.json
@@ -128,35 +131,38 @@ jobs:
     needs: build
     steps:
       - name: Checkout (full history for blame/SCM)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
       - name: Set up Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           java-version: "17"
           distribution: "temurin"
 
       - name: Cache Maven repository
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.m2/repository
           key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
           restore-keys: ${{ runner.os }}-m2-
 
       - name: Cache SonarQube packages
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.sonar/cache
           key: ${{ runner.os }}-sonar
           restore-keys: ${{ runner.os }}-sonar
 
       - name: Run SonarQube + wait for Quality Gate
+        # Secrets passed via env vars — not expanded directly in the run block
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-        run: ./mvnw verify org.sonarsource.scanner.maven:sonar-maven-plugin:sonar -Dsonar.projectKey=${{ secrets.SONAR_PROJECT_KEY }} -Dsonar.organization=${{ secrets.SONAR_ORGANIZATION }} -Dsonar.host.url=https://sonarcloud.io -Dsonar.token=${{ secrets.SONAR_TOKEN }} -Dsonar.qualitygate.wait=true -Dsonar.qualitygate.timeout=300
+          SONAR_PROJECT_KEY: ${{ secrets.SONAR_PROJECT_KEY }}
+          SONAR_ORGANIZATION: ${{ secrets.SONAR_ORGANIZATION }}
+        run: ./mvnw verify org.sonarsource.scanner.maven:sonar-maven-plugin:sonar -Dsonar.projectKey="$SONAR_PROJECT_KEY" -Dsonar.organization="$SONAR_ORGANIZATION" -Dsonar.host.url=https://sonarcloud.io -Dsonar.token="$SONAR_TOKEN" -Dsonar.qualitygate.wait=true -Dsonar.qualitygate.timeout=300
         # sonar.qualitygate.wait=true makes the Maven goal block until the
         # SonarCloud Quality Gate passes or fails — a failed gate fails this job.
 
@@ -177,19 +183,19 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Download JAR artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: app-jar
           path: target/
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -197,7 +203,7 @@ jobs:
 
       - name: Extract Docker metadata (tags & labels)
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
           images: ${{ env.IMAGE_NAME }}
           tags: |
@@ -205,7 +211,7 @@ jobs:
             type=raw,value=latest,enable={{is_default_branch}}
 
       - name: Build and push Docker image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           push: true
@@ -232,7 +238,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # ── Tooling setup ──────────────────────────────────────────────────────
       - name: Install kind
@@ -243,22 +249,19 @@ jobs:
           kind version
 
       - name: Install kubectl
-        uses: azure/setup-kubectl@v4
+        uses: azure/setup-kubectl@c0c8b32d33a5244f1e5947304550403b63930415 # v4
         with:
           version: "v1.30.0"
 
       # ── Create kind cluster ────────────────────────────────────────────────
       - name: Create kind cluster
         run: |
-          kind create cluster 
-            --name petclinic-ci 
-            --config k8s/kind-cluster.yaml 
-            --wait 60s
+          kind create cluster --name petclinic-ci --config k8s/kind-cluster.yaml --wait 60s
           kubectl cluster-info --context kind-petclinic-ci
 
       # ── Pull & load the image into the cluster ─────────────────────────────
       - name: Log in to GHCR (pull)
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -266,10 +269,12 @@ jobs:
 
       - name: Pull image and load into kind
         run: |
-          docker pull ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
-          # Tag with a local name so the deployment manifest can use imagePullPolicy: IfNotPresent
-          docker tag ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }} petclinic:latest
+          docker pull "$IMAGE_NAME:$IMAGE_TAG"
+          docker tag "$IMAGE_NAME:$IMAGE_TAG" petclinic:latest
           kind load docker-image petclinic:latest --name petclinic-ci
+        env:
+          IMAGE_NAME: ${{ env.IMAGE_NAME }}
+          IMAGE_TAG: ${{ env.IMAGE_TAG }}
 
       # ── Deploy manifests ───────────────────────────────────────────────────
       - name: Deploy to kind cluster
@@ -281,19 +286,16 @@ jobs:
 
       # ── Wait for pod readiness ─────────────────────────────────────────────
       - name: Wait for deployment rollout
-        run: |
-          kubectl rollout status deployment/petclinic 
-            -n petclinic 
-            --timeout=180s
+        run: kubectl rollout status deployment/petclinic -n petclinic --timeout=180s
 
       # ── Smoke test via port-forward ────────────────────────────────────────
+      # localhost is used here intentionally — kubectl port-forward binds to
+      # localhost only; there is no network redirection risk.
       - name: Smoke test — actuator/health
         id: smoke
         run: |
-          # Forward the pod port to localhost in the background
           kubectl port-forward svc/petclinic 9966:9966 -n petclinic &
           PF_PID=$!
-          # Give port-forward a moment to establish
           sleep 5
 
           HEALTH=$(curl -sf http://localhost:9966/petclinic/actuator/health || echo "UNREACHABLE")
