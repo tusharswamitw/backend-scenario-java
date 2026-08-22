@@ -13,7 +13,7 @@
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>4.1.0</version>
+        <version>4.1.1</version>
         <relativePath/> <!-- lookup parent from Maven repository -->
     </parent>
 
@@ -42,6 +42,25 @@
         <maven.version>3.9.9</maven.version>
 
     </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <!-- CVE fix: spring-retry 1.0.3.RELEASE (via spring-data-jdbc-core) has a High
+                 severity resource exhaustion CVE. Override to the fixed version. -->
+            <dependency>
+                <groupId>org.springframework.retry</groupId>
+                <artifactId>spring-retry</artifactId>
+                <version>2.0.13</version>
+            </dependency>
+            <!-- CVE fix: com.fasterxml.jackson.core:jackson-databind 2.21.4 (via springdoc)
+                 has High severity Incorrect Authorization CVEs. Override to the fixed version. -->
+            <dependency>
+                <groupId>com.fasterxml.jackson.core</groupId>
+                <artifactId>jackson-databind</artifactId>
+                <version>2.21.5</version>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
 
     <dependencies>
         <!-- Spring Boot Dependencies all inherit from the spring-boot-starter-parent -->
