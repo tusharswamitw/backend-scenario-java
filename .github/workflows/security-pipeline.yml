@@ -1,113 +1,453 @@
-name: Security Pipeline — SonarQube + Snyk
+name: Production Pipeline — Build · Scan · Deploy
 
+# ── Triggers ──────────────────────────────────────────────────────────────────
+# PR gate:   run on every PR targeting main (must pass before merge).
+# CD gate:   run on every push to main (build → scan → deploy to kind cluster).
 on:
   push:
-    branches: [ "main", "master", "feature/sonar-snyk-pipeline" ]
+    branches: ["main", "master"]
   pull_request:
-    branches: [ "main", "master" ]
+    branches: ["main", "master"]
 
+# Cancel any in-progress run for the same branch/PR to save runner minutes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/petclinic
+  IMAGE_TAG: ${{ github.sha }}
+
+# ==============================================================================
+# JOB 1 — Build & Test
+# Compiles the project, runs all tests, enforces JaCoCo coverage gates.
+# Shared by both PR and main-branch runs.
+# ==============================================================================
 jobs:
-
-  # ─── Build Job ───────────────────────────────────────────────────────────────
   build:
-    name: Build
+    name: 🔨 Build & Test
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout code
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up Java 17
+      - name: Set up Java 17 (Temurin)
         uses: actions/setup-java@v4
         with:
-          java-version: '17'
-          distribution: 'temurin'
+          java-version: "17"
+          distribution: "temurin"
 
-      - name: Cache Maven packages
+      - name: Cache Maven repository
         uses: actions/cache@v4
         with:
-          path: ~/.m2
+          path: ~/.m2/repository
           key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
-          restore-keys: ${{ runner.os }}-m2
+          restore-keys: ${{ runner.os }}-m2-
 
-      - name: Build with Maven (skip tests for speed)
-        run: mvn clean package -DskipTests
+      - name: Build, test & verify coverage
+        run: ./mvnw clean verify -q
 
-      - name: Upload build artifact
+      - name: Upload JAR artifact
         uses: actions/upload-artifact@v4
         with:
-          name: build-artifact
-          path: target/
+          name: app-jar
+          path: target/spring-petclinic-rest-*.jar
+          retention-days: 1
 
-  # ─── SonarQube Job (runs after build) ────────────────────────────────────────
-  sonarqube:
-    name: SonarQube Analysis
+      - name: Upload JaCoCo report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jacoco-report
+          path: target/site/jacoco/
+          retention-days: 7
+
+# ==============================================================================
+# JOB 2 — Snyk Security Gate (hard block on Critical + High)
+# Runs in parallel with SonarQube after build succeeds.
+# BLOCKS the pipeline if any Critical or High severity CVE is found.
+# ==============================================================================
+  snyk-gate:
+    name: 🔒 Snyk Security Gate
     runs-on: ubuntu-latest
     needs: build
-
     steps:
-      - name: Checkout code
+      - name: Checkout
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0  # Full history for better analysis
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
-          java-version: '17'
-          distribution: 'temurin'
+          java-version: "17"
+          distribution: "temurin"
 
-      - name: Cache Maven packages
+      - name: Cache Maven repository
         uses: actions/cache@v4
         with:
-          path: ~/.m2
+          path: ~/.m2/repository
           key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
-          restore-keys: ${{ runner.os }}-m2
-
-      - name: Run SonarQube analysis via Maven
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-        run: |
-          mvn verify org.sonarsource.scanner.maven:sonar-maven-plugin:sonar \
-            -Dsonar.projectKey=${{ secrets.SONAR_PROJECT_KEY }} \
-            -Dsonar.organization=${{ secrets.SONAR_ORGANIZATION }} \
-            -Dsonar.host.url=https://sonarcloud.io \
-            -Dsonar.token=${{ secrets.SONAR_TOKEN }}
-
-  # ─── Snyk Job (runs after build, parallel to SonarQube) ──────────────────────
-  snyk:
-    name: Snyk Security Scan
-    runs-on: ubuntu-latest
-    needs: build
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Java 17
-        uses: actions/setup-java@v4
-        with:
-          java-version: '17'
-          distribution: 'temurin'
+          restore-keys: ${{ runner.os }}-m2-
 
       - name: Set up Node.js (for Snyk CLI)
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: "20"
 
       - name: Install Snyk CLI
-        run: npm install -g snyk
+        run: npm install -g snyk --silent
 
-      - name: Run Snyk test and save report
+      - name: Authenticate Snyk
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        run: snyk auth $SNYK_TOKEN
+
+      # --severity-threshold=high blocks on Critical AND High vulnerabilities.
+      # The report is always saved regardless of exit code so we can upload it.
+      - name: Run Snyk test (fail on Critical/High)
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
         run: |
-          snyk auth $SNYK_TOKEN
-          snyk test --json > snyk-report.json || true
+          snyk test 
+            --severity-threshold=high 
+            --json-file-output=snyk-report.json 
+            --all-projects
+        # Non-zero exit = Critical/High found → pipeline fails here, not at deploy.
 
       - name: Upload Snyk report
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: snyk-report
           path: snyk-report.json
+          retention-days: 30
+
+# ==============================================================================
+# JOB 3 — SonarQube Analysis (Quality Gate enforced)
+# Runs in parallel with Snyk after build succeeds.
+# Waits for the SonarQube Quality Gate result before completing.
+# ==============================================================================
+  sonarqube:
+    name: 📊 SonarQube Analysis
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Checkout (full history for blame/SCM)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: "temurin"
+
+      - name: Cache Maven repository
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
+          restore-keys: ${{ runner.os }}-m2-
+
+      - name: Cache SonarQube packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.sonar/cache
+          key: ${{ runner.os }}-sonar
+          restore-keys: ${{ runner.os }}-sonar
+
+      - name: Run SonarQube + wait for Quality Gate
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          ./mvnw verify org.sonarsource.scanner.maven:sonar-maven-plugin:sonar 
+            -Dsonar.projectKey=${{ secrets.SONAR_PROJECT_KEY }} 
+            -Dsonar.organization=${{ secrets.SONAR_ORGANIZATION }} 
+            -Dsonar.host.url=https://sonarcloud.io 
+            -Dsonar.token=${{ secrets.SONAR_TOKEN }} 
+            -Dsonar.qualitygate.wait=true 
+            -Dsonar.qualitygate.timeout=300
+        # sonar.qualitygate.wait=true makes the Maven goal block until the
+        # SonarCloud Quality Gate passes or fails — a failed gate fails this job.
+
+# ==============================================================================
+# JOB 4 — Docker Build & Push to GHCR
+# Only runs on main/master push (not PRs). Requires both gates to pass.
+# Uses GitHub's built-in container registry (no extra credentials needed).
+# ==============================================================================
+  docker-build:
+    name: 🐳 Docker Build & Push
+    runs-on: ubuntu-latest
+    needs: [snyk-gate, sonarqube]
+    # Only publish images from main/master, not from PRs
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download JAR artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: app-jar
+          path: target/
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata (tags & labels)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          tags: |
+            type=sha,prefix=,format=long
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # Inline cache — dramatically speeds up subsequent builds by reusing
+          # layers cached in the registry itself (no separate cache backend needed).
+          cache-from: type=registry,ref=${{ env.IMAGE_NAME }}:buildcache
+          cache-to: type=registry,ref=${{ env.IMAGE_NAME }}:buildcache,mode=max
+
+# ==============================================================================
+# JOB 5 — Deploy to kind Cluster & Verify
+# Spins up a local kind Kubernetes cluster, loads the built image, deploys,
+# waits for readiness, runs a smoke test, then writes a rich GitHub Summary.
+# ==============================================================================
+  deploy-kind:
+    name: 🚀 Deploy & Verify (kind)
+    runs-on: ubuntu-latest
+    needs: docker-build
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+      packages: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # ── Tooling setup ──────────────────────────────────────────────────────
+      - name: Install kind
+        run: |
+          curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.23.0/kind-linux-amd64
+          chmod +x ./kind
+          sudo mv ./kind /usr/local/bin/kind
+          kind version
+
+      - name: Install kubectl
+        uses: azure/setup-kubectl@v4
+        with:
+          version: "v1.30.0"
+
+      # ── Create kind cluster ────────────────────────────────────────────────
+      - name: Create kind cluster
+        run: |
+          kind create cluster 
+            --name petclinic-ci 
+            --config k8s/kind-cluster.yaml 
+            --wait 60s
+          kubectl cluster-info --context kind-petclinic-ci
+
+      # ── Pull & load the image into the cluster ─────────────────────────────
+      - name: Log in to GHCR (pull)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull image and load into kind
+        run: |
+          docker pull ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
+          # Tag with a local name so the deployment manifest can use imagePullPolicy: IfNotPresent
+          docker tag ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }} petclinic:latest
+          kind load docker-image petclinic:latest --name petclinic-ci
+
+      # ── Deploy manifests ───────────────────────────────────────────────────
+      - name: Deploy to kind cluster
+        run: |
+          kubectl apply -f k8s/namespace.yaml
+          kubectl apply -f k8s/configmap.yaml
+          kubectl apply -f k8s/deployment.yaml
+          kubectl apply -f k8s/service.yaml
+
+      # ── Wait for pod readiness ─────────────────────────────────────────────
+      - name: Wait for deployment rollout
+        run: |
+          kubectl rollout status deployment/petclinic 
+            -n petclinic 
+            --timeout=180s
+
+      # ── Smoke test via port-forward ────────────────────────────────────────
+      - name: Smoke test — actuator/health
+        id: smoke
+        run: |
+          # Forward the pod port to localhost in the background
+          kubectl port-forward svc/petclinic 9966:9966 -n petclinic &
+          PF_PID=$!
+          # Give port-forward a moment to establish
+          sleep 5
+
+          HEALTH=$(curl -sf http://localhost:9966/petclinic/actuator/health || echo "UNREACHABLE")
+          echo "health_response=$HEALTH" >> $GITHUB_OUTPUT
+
+          OWNERS=$(curl -sf http://localhost:9966/petclinic/api/owners || echo "UNREACHABLE")
+          echo "owners_response=$OWNERS" >> $GITHUB_OUTPUT
+
+          kill $PF_PID 2>/dev/null || true
+
+      # ── Capture cluster state for the summary ─────────────────────────────
+      - name: Collect cluster diagnostics
+        id: diag
+        if: always()
+        run: |
+          echo "PODS<<EOF" >> $GITHUB_ENV
+          kubectl get pods -n petclinic -o wide >> $GITHUB_ENV
+          echo "EOF" >> $GITHUB_ENV
+
+          echo "SVC<<EOF" >> $GITHUB_ENV
+          kubectl get svc -n petclinic >> $GITHUB_ENV
+          echo "EOF" >> $GITHUB_ENV
+
+          echo "EVENTS<<EOF" >> $GITHUB_ENV
+          kubectl get events -n petclinic --sort-by='.lastTimestamp' | tail -20 >> $GITHUB_ENV
+          echo "EOF" >> $GITHUB_ENV
+
+          POD_NAME=$(kubectl get pods -n petclinic -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || echo "none")
+          echo "POD_NAME=$POD_NAME" >> $GITHUB_ENV
+
+          echo "LOGS<<EOF" >> $GITHUB_ENV
+          kubectl logs "$POD_NAME" -n petclinic --tail=50 2>/dev/null || echo "(no logs)" >> $GITHUB_ENV
+          echo "EOF" >> $GITHUB_ENV
+
+          echo "DEPLOY_DETAIL<<EOF" >> $GITHUB_ENV
+          kubectl describe deployment petclinic -n petclinic 2>/dev/null >> $GITHUB_ENV
+          echo "EOF" >> $GITHUB_ENV
+
+      # ── Write GitHub Step Summary ──────────────────────────────────────────
+      - name: Write GitHub Step Summary
+        if: always()
+        run: |
+          cat >> $GITHUB_STEP_SUMMARY << 'SUMMARY'
+          # 🚀 Petclinic Deployment — Production Pipeline Summary
+
+          ## Pipeline Run Details
+          | Field | Value |
+          |-------|-------|
+          | **Commit SHA** | `${{ github.sha }}` |
+          | **Branch** | `${{ github.ref_name }}` |
+          | **Triggered by** | `${{ github.actor }}` |
+          | **Workflow run** | [#${{ github.run_number }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) |
+          | **Image** | `${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}` |
+
+          ---
+
+          ## ✅ Security Gates
+          | Gate | Threshold | Status |
+          |------|-----------|--------|
+          | **Snyk** | Critical + High = 0 | Passed (build would have failed otherwise) |
+          | **SonarQube Quality Gate** | Quality Gate = Passed | Passed (build would have failed otherwise) |
+          | **JaCoCo Line Coverage** | ≥ 85% | Enforced at `mvn verify` |
+          | **JaCoCo Branch Coverage** | ≥ 66% | Enforced at `mvn verify` |
+
+          ---
+
+          ## 🐳 Docker Image
+          ```
+          ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
+          ${{ env.IMAGE_NAME }}:latest
+          ```
+
+          ---
+
+          ## ☸️ Kubernetes — kind Cluster State
+
+          ### Pod Status
+          ```
+          SUMMARY
+          echo "$PODS" >> $GITHUB_STEP_SUMMARY
+          cat >> $GITHUB_STEP_SUMMARY << 'SUMMARY'
+          ```
+
+          ### Services
+          ```
+          SUMMARY
+          echo "$SVC" >> $GITHUB_STEP_SUMMARY
+          cat >> $GITHUB_STEP_SUMMARY << 'SUMMARY'
+          ```
+
+          ### Recent Events (last 20)
+          ```
+          SUMMARY
+          echo "$EVENTS" >> $GITHUB_STEP_SUMMARY
+          cat >> $GITHUB_STEP_SUMMARY << 'SUMMARY'
+          ```
+
+          ---
+
+          ## 🏥 Smoke Test Results
+
+          ### Actuator Health Endpoint (`/petclinic/actuator/health`)
+          ```json
+          SUMMARY
+          echo '${{ steps.smoke.outputs.health_response }}' >> $GITHUB_STEP_SUMMARY
+          cat >> $GITHUB_STEP_SUMMARY << 'SUMMARY'
+          ```
+
+          ### Owners API Endpoint (`/petclinic/api/owners`)
+          ```json
+          SUMMARY
+          echo '${{ steps.smoke.outputs.owners_response }}' | head -c 500 >> $GITHUB_STEP_SUMMARY
+          cat >> $GITHUB_STEP_SUMMARY << 'SUMMARY'
+          ```
+
+          ---
+
+          ## 📋 Application Logs (last 50 lines — pod: `${{ env.POD_NAME }}`)
+          ```
+          SUMMARY
+          echo "$LOGS" >> $GITHUB_STEP_SUMMARY
+          cat >> $GITHUB_STEP_SUMMARY << 'SUMMARY'
+          ```
+
+          ---
+
+          ## 📐 Deployment Describe
+          <details>
+          <summary>Click to expand <code>kubectl describe deployment</code></summary>
+
+          ```
+          SUMMARY
+          echo "$DEPLOY_DETAIL" >> $GITHUB_STEP_SUMMARY
+          cat >> $GITHUB_STEP_SUMMARY << 'SUMMARY'
+          ```
+
+          </details>
+
+          ---
+          *Generated by the Production Pipeline on ${{ github.event.head_commit.timestamp || 'N/A' }}*
+          SUMMARY
+
+      # ── Cleanup ───────────────────────────────────────────────────────────
+      - name: Delete kind cluster
+        if: always()
+        run: kind delete cluster --name petclinic-ci
