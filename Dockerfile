@@ -29,15 +29,10 @@ WORKDIR /app
 COPY --from=builder /workspace/target/spring-petclinic-rest-*.jar app.jar
 
 # Health-check using the actuator endpoint (matches k8s liveness/readiness probes)
-HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 
-  CMD wget -qO- http://localhost:9966/petclinic/actuator/health || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 CMD wget -qO- http://localhost:9966/petclinic/actuator/health || exit 1
 
 USER petclinic
 
 EXPOSE 9966
 
-ENTRYPOINT ["java", 
-  "-XX:+UseContainerSupport", 
-  "-XX:MaxRAMPercentage=75.0", 
-  "-Djava.security.egd=file:/dev/./urandom", 
-  "-jar", "app.jar"]
+ENTRYPOINT ["java", "-XX:+UseContainerSupport", "-XX:MaxRAMPercentage=75.0", "-Djava.security.egd=file:/dev/./urandom", "-jar", "app.jar"]
