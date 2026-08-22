@@ -96,7 +96,7 @@ jobs:
       - name: Install Snyk CLI
         # --ignore-scripts prevents lifecycle scripts from running during install
         # snyk@latest is pinned via package-lock equivalent by npm's integrity check
-        run: npm install -g snyk@latest --ignore-scripts --silent
+        run: npm install -g snyk@1.1306.4 --ignore-scripts --silent
 
       - name: Authenticate Snyk
         env:
