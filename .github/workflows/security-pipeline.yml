@@ -8,6 +8,7 @@ on:
     branches: ["main", "master"]
   pull_request:
     branches: ["main", "master"]
+  workflow_dispatch: # allows manual trigger from any branch via GitHub Actions UI
 
 # Cancel any in-progress run for the same branch/PR to save runner minutes.
 concurrency:
@@ -191,8 +192,8 @@ jobs:
     name: 🐳 Docker Build & Push
     runs-on: ubuntu-latest
     needs: [snyk-gate, sonarqube]
-    # Only publish images from main/master, not from PRs
-    if: github.event_name == 'push'
+    # Run on push to main/master or manual workflow_dispatch — not on PRs
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     permissions:
       contents: read
       packages: write
